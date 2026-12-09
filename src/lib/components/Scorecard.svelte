@@ -9,11 +9,9 @@
   // Props for when we need multiplayer/game state later
   const {
     gameId,
-    playerId,
     playerName = "Player 1"
   } = $props<{
     gameId?: string;
-    playerId?: string;
     playerName?: string;
   }>();
 
@@ -65,7 +63,7 @@
 
   <!-- Grand Total Display -->
   <div class="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-10 mx-auto w-fit sm:w-full sm:max-w-xl">
-    <dl class="flex items-stretch sm:w-full rounded-2xl border border-border bg-surface/85 p-1 text-center shadow-lg shadow-ink/10 backdrop-blur-md">
+    <dl class="flex items-stretch sm:w-full rounded-md border border-border bg-surface/85 p-1 text-center shadow-lg shadow-ink/10 backdrop-blur-md">
       <div class="min-w-16 px-4 py-1 sm:flex-1 sm:py-2">
         <dt class="text-[11px] font-medium tracking-wide text-ink-muted uppercase">Upper</dt>
         <dd class="text-lg font-semibold text-ink tabular-nums">{totals.upperTotal}</dd>
@@ -74,7 +72,7 @@
         <dt class="text-[11px] font-medium tracking-wide text-ink-muted uppercase">Lower</dt>
         <dd class="text-lg font-semibold text-ink tabular-nums">{totals.lowerTotal}</dd>
       </div>
-      <div class="ml-1 rounded-xl bg-accent-soft px-5 py-1 text-accent-dark sm:flex-1 sm:py-2">
+      <div class="ml-1 rounded-xs bg-accent-soft px-5 py-1 text-accent-dark sm:flex-1 sm:py-2">
         <dt class="text-[11px] font-medium tracking-wide text-accent/70 uppercase">Total</dt>
         <dd class="text-lg font-bold tabular-nums">{grandTotal}</dd>
       </div>
