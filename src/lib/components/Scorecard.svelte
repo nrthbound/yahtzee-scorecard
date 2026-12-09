@@ -20,6 +20,7 @@
   // Get state from store and calculate totals
   const state = $derived($gameState);
   const totals = $derived(calculateGrandTotal(state.upper, state.lower));
+  const grandTotal = $derived(totals.grandTotal + (state.yahtzeBonusCount || 0) * 100);
 
   // Use player name from store if available, fallback to prop
   const displayPlayerName = $derived(state.playerName || playerName || "Player 1");
@@ -63,20 +64,20 @@
   </div>
 
   <!-- Grand Total Display -->
-  <div class="sticky bottom-0 max-w-2xl mx-auto rounded-t-lg p-2 sm:p-6 border bg-primary/20 border-primary">
-    <div class="grid grid-cols-3 sm:gap-4 text-center">
-      <div>
-        <p class="text-sm font-medium text-gray-600">Upper Total</p>
-        <p class="text-lg sm:text-2xl font-bold text-primary">{totals.upperTotal}</p>
+  <div class="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-10 mx-auto w-fit">
+    <dl class="flex items-stretch rounded-2xl border border-border bg-surface/85 p-1 text-center shadow-lg shadow-ink/10 backdrop-blur-md">
+      <div class="min-w-16 px-4 py-1">
+        <dt class="text-[11px] font-medium tracking-wide text-ink-muted uppercase">Upper</dt>
+        <dd class="text-lg font-semibold text-ink tabular-nums">{totals.upperTotal}</dd>
       </div>
-      <div>
-        <p class="text-sm font-medium text-gray-600">Lower Total</p>
-        <p class="text-lg sm:text-2xl font-bold text-primary">{totals.lowerTotal}</p>
+      <div class="relative min-w-16 px-4 py-1 before:absolute before:inset-y-2 before:left-0 before:w-px before:bg-border">
+        <dt class="text-[11px] font-medium tracking-wide text-ink-muted uppercase">Lower</dt>
+        <dd class="text-lg font-semibold text-ink tabular-nums">{totals.lowerTotal}</dd>
       </div>
-      <div>
-        <p class="text-sm font-medium text-gray-600">Grand Total</p>
-        <p class="text-lg sm:text-2xl font-bold text-primary">{totals.grandTotal + (state.yahtzeBonusCount || 0) * 100}</p>
+      <div class="ml-1 rounded-xl bg-accent px-5 py-1 text-white">
+        <dt class="text-[11px] font-medium tracking-wide text-white/75 uppercase">Total</dt>
+        <dd class="text-lg font-bold tabular-nums">{grandTotal}</dd>
       </div>
-    </div>
+    </dl>
   </div>
 </div>
