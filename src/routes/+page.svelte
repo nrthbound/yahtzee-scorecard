@@ -1,6 +1,5 @@
 <script lang="ts">
 	import Scorecard from '$lib/components/Scorecard.svelte';
-	// import { testSupabaseConnection } from "$lib/supabaseTest";
 	import { createGame, joinGame, cleanupGameSubscription } from '$lib/gameSync';
 	import { gameState } from '$lib/stores/gameStore';
 	import { onDestroy, onMount } from 'svelte';
