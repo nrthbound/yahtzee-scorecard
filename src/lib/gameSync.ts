@@ -1,10 +1,58 @@
-import { supabase } from '$lib/supabase';
+import { ClientResponseError, type RecordModel, type UnsubscribeFunc } from 'pocketbase';
+import { pb } from '$lib/pocketbase';
 import { gameState, setGameInfo } from '$lib/stores/gameStore';
 import type { GameState } from '$lib/stores/gameStore';
-import type { RealtimeChannel } from '@supabase/supabase-js';
 
-// Global subscription reference
-let gameSubscription: RealtimeChannel | null = null;
+// Score categories, keyed by their stored (snake_case) names.
+// Stored in a single JSON field because PocketBase number/bool fields
+// can't be null, and null is how we tell "not filled in" apart from 0.
+export interface StoredScores {
+  ones?: number | null;
+  twos?: number | null;
+  threes?: number | null;
+  fours?: number | null;
+  fives?: number | null;
+  sixes?: number | null;
+  three_of_a_kind?: number | null;
+  four_of_a_kind?: number | null;
+  full_house?: boolean | null;
+  small_straight?: boolean | null;
+  large_straight?: boolean | null;
+  yahtzee?: boolean | null;
+  chance?: number | null;
+}
+
+interface GameRecord extends RecordModel {
+  code: string;
+  created_by: string;
+  status: 'active' | 'completed';
+}
+
+interface GamePlayerRecord extends RecordModel {
+  game: string;
+  player_name: string;
+  joined_at: string;
+}
+
+interface GameScoreRecord extends RecordModel {
+  game: string;
+  player_name: string;
+  scores: StoredScores | null;
+  yahtzee_bonus_count: number;
+  scratched_categories: string[] | null;
+}
+
+const games = () => pb.collection<GameRecord>('yahtzee_games');
+const gamePlayers = () => pb.collection<GamePlayerRecord>('yahtzee_game_players');
+const gameScores = () => pb.collection<GameScoreRecord>('yahtzee_game_scores');
+
+// Global subscription reference. subscriptionGeneration lets an in-flight
+// setup notice it was superseded (or cleaned up) while it was awaiting.
+let unsubscribeGame: UnsubscribeFunc | null = null;
+let subscriptionGeneration = 0;
+
+// Game code -> PocketBase record id
+const gameRecordIds = new Map<string, string>();
 
 // Development logging helper
 const log = (message: string, data?: unknown) => {
@@ -13,41 +61,79 @@ const log = (message: string, data?: unknown) => {
   }
 };
 
-// Set up real-time subscription for game updates
-export function setupGameSubscription(gameId: string, playerName: string) {
-  // Clean up existing subscription
-  if (gameSubscription) {
-    gameSubscription.unsubscribe();
-  }
+const isNotFound = (error: unknown) => error instanceof ClientResponseError && error.status === 404;
 
-  gameSubscription = supabase
-    .channel(`game-${gameId}`)
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'game_scores',
-        filter: `game_id=eq.${gameId}`
-      },
-      (payload) => {
-        log('Real-time update received:', payload);
-        // Only update if the change is from another player
-        if (payload.new && typeof payload.new === 'object' && 'player_name' in payload.new && payload.new.player_name !== playerName) {
-          loadGameState(gameId, playerName);
-        }
-      }
+// Return the first matching record, or null if there isn't one
+async function findFirst<T>(lookup: () => Promise<T>): Promise<T | null> {
+  try {
+    return await lookup();
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
+}
+
+async function getGameByCode(code: string, filter = '') {
+  const game = await findFirst(() =>
+    games().getFirstListItem(pb.filter(`code = {:code}${filter}`, { code }))
+  );
+  if (game) gameRecordIds.set(code, game.id);
+  return game;
+}
+
+async function getGameRecordId(code: string): Promise<string> {
+  const cached = gameRecordIds.get(code);
+  if (cached) return cached;
+
+  const game = await getGameByCode(code);
+  if (!game) throw new Error(`Game "${code}" not found`);
+  return game.id;
+}
+
+function findScoreRecord(gameRecordId: string, playerName: string) {
+  return findFirst(() =>
+    gameScores().getFirstListItem(
+      pb.filter('game = {:game} && player_name = {:player}', { game: gameRecordId, player: playerName })
     )
-    .subscribe();
+  );
+}
+
+// Set up real-time subscription for game updates
+export async function setupGameSubscription(gameId: string, playerName: string) {
+  // Clean up existing subscription
+  cleanupGameSubscription();
+  const generation = subscriptionGeneration;
+
+  const gameRecordId = await getGameRecordId(gameId);
+
+  const unsubscribe = await gameScores().subscribe(
+    '*',
+    (event) => {
+      log('Real-time update received:', event);
+      // Only update if the change is from another player
+      if (event.record.player_name !== playerName) {
+        loadGameState(gameId, playerName);
+      }
+    },
+    { filter: pb.filter('game = {:game}', { game: gameRecordId }) }
+  );
+
+  // Superseded or cleaned up while we were awaiting
+  if (generation !== subscriptionGeneration) {
+    unsubscribe();
+    return;
+  }
+  unsubscribeGame = unsubscribe;
 
   log('Real-time subscription setup for game:', gameId);
 }
 
 // Clean up subscription
 export function cleanupGameSubscription() {
-  if (gameSubscription) {
-    gameSubscription.unsubscribe();
-    gameSubscription = null;
+  subscriptionGeneration++;
+  if (unsubscribeGame) {
+    unsubscribeGame();
+    unsubscribeGame = null;
     log('Game subscription cleaned up');
   }
 }
@@ -60,18 +146,7 @@ function generateGameId(): string {
 // Check if a game ID already exists
 async function isGameIdTaken(gameId: string): Promise<boolean> {
   try {
-    const { data, error } = await supabase
-      .from('games')
-      .select('id')
-      .eq('id', gameId)
-      .single();
-
-    if (error && error.code === 'PGRST116') {
-      // PGRST116 = not found, which means ID is available
-      return false;
-    }
-
-    return !!data; // If data exists, ID is taken
+    return (await getGameByCode(gameId)) !== null;
   } catch {
     return true; // Assume taken on error to be safe
   }
@@ -104,47 +179,37 @@ export async function createGame(createdBy: string, customGameId?: string) {
       }
     }
 
-    const { data: gameData, error: gameError } = await supabase
-      .from('games')
-      .insert({
-        id: gameId,
-        created_by: createdBy,
-        status: 'active'
-      })
-      .select()
-      .single();
-
-    if (gameError) throw gameError;
+    const game = await games().create({
+      code: gameId,
+      created_by: createdBy,
+      status: 'active'
+    });
+    gameRecordIds.set(game.code, game.id);
 
     // Add the creator as the first player
-    const { error: playerError } = await supabase
-      .from('game_players')
-      .insert({
-        game_id: gameData.id,
-        player_name: createdBy
-      });
-
-    if (playerError) throw playerError;
+    await gamePlayers().create({
+      game: game.id,
+      player_name: createdBy,
+      joined_at: new Date().toISOString()
+    });
 
     // Create initial score record
-    const { error: scoreError } = await supabase
-      .from('game_scores')
-      .insert({
-        game_id: gameData.id,
-        player_name: createdBy,
-        scratched_categories: []
-      });
-
-    if (scoreError) throw scoreError;
+    await gameScores().create({
+      game: game.id,
+      player_name: createdBy,
+      scores: {},
+      yahtzee_bonus_count: 0,
+      scratched_categories: []
+    });
 
     // Update local store with game info
-    setGameInfo(gameData.id, crypto.randomUUID(), createdBy);
+    setGameInfo(game.code, crypto.randomUUID(), createdBy);
 
     // Setup real-time subscription
-    setupGameSubscription(gameData.id, createdBy);
+    await setupGameSubscription(game.code, createdBy);
 
-    log('Game created:', gameData.id);
-    return gameData.id;
+    log('Game created:', game.code);
+    return game.code;
 
   } catch (error) {
     log('Failed to create game:', error);
@@ -158,68 +223,53 @@ export async function joinGame(gameId: string, playerName: string) {
     log('Attempting to join game:', { gameId, playerName });
 
     // Check if game exists and is active
-    const { data: gameData, error: gameError } = await supabase
-      .from('games')
-      .select('*')
-      .eq('id', gameId)
-      .eq('status', 'active')
-      .single();
+    const game = await getGameByCode(gameId, ' && status = "active"');
 
-    if (gameError) {
-      log('Game query error:', gameError);
-      throw new Error(`Game not found: ${gameError.message}`);
-    }
-
-    if (!gameData) {
+    if (!game) {
       throw new Error('Game not found or not active');
     }
 
-    log('Game found:', gameData);
+    log('Game found:', game);
 
-    // Add player to game (or update if already exists)
-    const { error: playerError } = await supabase
-      .from('game_players')
-      .upsert({
-        game_id: gameId,
-        player_name: playerName,
-        joined_at: new Date().toISOString()
-      }, {
-        onConflict: 'game_id,player_name'
-      });
+    // Add player to game unless they're already in it (e.g. rejoining)
+    const existingPlayer = await findFirst(() =>
+      gamePlayers().getFirstListItem(
+        pb.filter('game = {:game} && player_name = {:player}', { game: game.id, player: playerName })
+      )
+    );
 
-    if (playerError) {
-      log('Player insert error:', playerError);
-      throw new Error(`Failed to add player: ${playerError.message}`);
-    }
-
-    log('Player added/updated');
-    // Check if score record already exists
-    const { data: existingScore, error: checkError } = await supabase
-      .from('game_scores')
-      .select('*')
-      .eq('game_id', gameId)
-      .eq('player_name', playerName)
-      .single();
-
-    if (checkError && checkError.code !== 'PGRST116') { // PGRST116 = not found, which is OK
-      log('Score check error:', checkError);
-      throw new Error(`Failed to check existing scores: ${checkError.message}`);
+    if (!existingPlayer) {
+      try {
+        await gamePlayers().create({
+          game: game.id,
+          player_name: playerName,
+          joined_at: new Date().toISOString()
+        });
+      } catch (error) {
+        log('Player insert error:', error);
+        throw new Error(`Failed to add player: ${(error as Error).message}`);
+      }
+      log('Player added');
+    } else {
+      log('Player already in game');
     }
 
     // Only create initial score record if it doesn't exist
+    const existingScore = await findScoreRecord(game.id, playerName);
+
     if (!existingScore) {
       log('🆕 Creating new score record');
-      const { error: scoreError } = await supabase
-        .from('game_scores')
-        .insert({
-          game_id: gameId,
+      try {
+        await gameScores().create({
+          game: game.id,
           player_name: playerName,
+          scores: {},
+          yahtzee_bonus_count: 0,
           scratched_categories: []
         });
-
-      if (scoreError) {
-        log('Score insert error:', scoreError);
-        throw new Error(`Failed to create score record: ${scoreError.message}`);
+      } catch (error) {
+        log('Score insert error:', error);
+        throw new Error(`Failed to create score record: ${(error as Error).message}`);
       }
     } else {
       log('Score record already exists, skipping creation');
@@ -232,7 +282,7 @@ export async function joinGame(gameId: string, playerName: string) {
     await loadGameState(gameId, playerName);
 
     // Setup real-time subscription
-    setupGameSubscription(gameId, playerName);
+    await setupGameSubscription(gameId, playerName);
 
     log('✅ Joined game:', gameId);
     return gameId;
@@ -248,51 +298,42 @@ export async function loadGameState(gameId: string, playerName: string) {
   try {
     log('Loading game state for:', { gameId, playerName });
 
-    const { data, error } = await supabase
-      .from('game_scores')
-      .select('*')
-      .eq('game_id', gameId)
-      .eq('player_name', playerName)
-      .single();
-
-    if (error && error.code !== 'PGRST116') { // Not found is OK for new games
-      log('Load game state error:', error);
-      throw error;
-    }
+    const data = await findScoreRecord(await getGameRecordId(gameId), playerName);
 
     if (data) {
       log('Raw database data:', data);
 
-      // Handle scratched categories
-      const scratchedCategories = data.scratched_categories || [];
+      const scores = data.scores ?? {};
+      const scratchedCategories = data.scratched_categories ?? [];
 
-      // Helper function to get value (null, number, or 'scratch')
+      // Helper function to get value (null, number, boolean, or 'scratch')
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const getValue = (dbValue: any, categoryName: string) => {
         if (scratchedCategories.includes(categoryName)) {
           return 'scratch';
         }
-        return dbValue; // This could be null, number, or boolean
+        return dbValue ?? null;
       };
 
       // Update store with loaded data
       gameState.update(state => ({
         ...state,
         upper: {
-          ones: getValue(data.ones, 'ones'),
-          twos: getValue(data.twos, 'twos'),
-          threes: getValue(data.threes, 'threes'),
-          fours: getValue(data.fours, 'fours'),
-          fives: getValue(data.fives, 'fives'),
-          sixes: getValue(data.sixes, 'sixes')
+          ones: getValue(scores.ones, 'ones'),
+          twos: getValue(scores.twos, 'twos'),
+          threes: getValue(scores.threes, 'threes'),
+          fours: getValue(scores.fours, 'fours'),
+          fives: getValue(scores.fives, 'fives'),
+          sixes: getValue(scores.sixes, 'sixes')
         },
         lower: {
-          threeOfAKind: getValue(data.three_of_a_kind, 'threeOfAKind'),
-          fourOfAKind: getValue(data.four_of_a_kind, 'fourOfAKind'),
-          fullHouse: getValue(data.full_house, 'fullHouse'),
-          smallStraight: getValue(data.small_straight, 'smallStraight'),
-          largeStraight: getValue(data.large_straight, 'largeStraight'),
-          yahtzee: getValue(data.yahtzee, 'yahtzee'),
-          chance: getValue(data.chance, 'chance')
+          threeOfAKind: getValue(scores.three_of_a_kind, 'threeOfAKind'),
+          fourOfAKind: getValue(scores.four_of_a_kind, 'fourOfAKind'),
+          fullHouse: getValue(scores.full_house, 'fullHouse'),
+          smallStraight: getValue(scores.small_straight, 'smallStraight'),
+          largeStraight: getValue(scores.large_straight, 'largeStraight'),
+          yahtzee: getValue(scores.yahtzee, 'yahtzee'),
+          chance: getValue(scores.chance, 'chance')
         },
         yahtzeBonusCount: data.yahtzee_bonus_count || 0
       }));
@@ -331,37 +372,41 @@ export async function saveGameState(state: GameState) {
       }
     });
 
-    const { error } = await supabase
-      .from('game_scores')
-      .upsert({
-        game_id: state.gameId,
-        player_name: state.playerName,
+    const unscratched = <T>(value: T) => (value === 'scratch' ? null : value);
 
-        // Upper section
-        ones: state.upper.ones === 'scratch' ? null : state.upper.ones,
-        twos: state.upper.twos === 'scratch' ? null : state.upper.twos,
-        threes: state.upper.threes === 'scratch' ? null : state.upper.threes,
-        fours: state.upper.fours === 'scratch' ? null : state.upper.fours,
-        fives: state.upper.fives === 'scratch' ? null : state.upper.fives,
-        sixes: state.upper.sixes === 'scratch' ? null : state.upper.sixes,
+    const scores: StoredScores = {
+      // Upper section
+      ones: unscratched(state.upper.ones) as number | null,
+      twos: unscratched(state.upper.twos) as number | null,
+      threes: unscratched(state.upper.threes) as number | null,
+      fours: unscratched(state.upper.fours) as number | null,
+      fives: unscratched(state.upper.fives) as number | null,
+      sixes: unscratched(state.upper.sixes) as number | null,
 
-        // Lower section
-        three_of_a_kind: state.lower.threeOfAKind === 'scratch' ? null : state.lower.threeOfAKind,
-        four_of_a_kind: state.lower.fourOfAKind === 'scratch' ? null : state.lower.fourOfAKind,
-        full_house: state.lower.fullHouse === 'scratch' ? null : state.lower.fullHouse,
-        small_straight: state.lower.smallStraight === 'scratch' ? null : state.lower.smallStraight,
-        large_straight: state.lower.largeStraight === 'scratch' ? null : state.lower.largeStraight,
-        yahtzee: state.lower.yahtzee === 'scratch' ? null : state.lower.yahtzee,
-        chance: state.lower.chance === 'scratch' ? null : state.lower.chance,
+      // Lower section
+      three_of_a_kind: unscratched(state.lower.threeOfAKind) as number | null,
+      four_of_a_kind: unscratched(state.lower.fourOfAKind) as number | null,
+      full_house: unscratched(state.lower.fullHouse) as boolean | null,
+      small_straight: unscratched(state.lower.smallStraight) as boolean | null,
+      large_straight: unscratched(state.lower.largeStraight) as boolean | null,
+      yahtzee: unscratched(state.lower.yahtzee) as boolean | null,
+      chance: unscratched(state.lower.chance) as number | null
+    };
 
-        yahtzee_bonus_count: state.yahtzeBonusCount || 0,
-        scratched_categories: scratchedCategories,
-        updated_at: new Date().toISOString()
-      }, {
-        onConflict: 'game_id,player_name'
-      });
+    const update = {
+      scores,
+      yahtzee_bonus_count: state.yahtzeBonusCount || 0,
+      scratched_categories: scratchedCategories
+    };
 
-    if (error) throw error;
+    const gameRecordId = await getGameRecordId(state.gameId);
+    const existing = await findScoreRecord(gameRecordId, state.playerName);
+
+    if (existing) {
+      await gameScores().update(existing.id, update);
+    } else {
+      await gameScores().create({ game: gameRecordId, player_name: state.playerName, ...update });
+    }
 
     log('✅ Game state saved');
 
@@ -374,44 +419,32 @@ export async function saveGameState(state: GameState) {
 // Fetch all players and their scores for a game
 export async function fetchGamePlayers(gameId: string) {
   try {
-    // First get all players for the game
-    const { data: playersData, error: playersError } = await supabase
-      .from('game_players')
-      .select('player_name, joined_at')
-      .eq('game_id', gameId)
-      .order('joined_at');
+    const gameRecordId = await getGameRecordId(gameId);
+    const filter = pb.filter('game = {:game}', { game: gameRecordId });
 
-    if (playersError) throw playersError;
+    const [playersData, scoresData] = await Promise.all([
+      gamePlayers().getFullList({ filter, sort: 'joined_at', fields: 'player_name,joined_at' }),
+      gameScores().getFullList({
+        filter,
+        fields: 'player_name,scores,yahtzee_bonus_count,scratched_categories'
+      })
+    ]);
 
-    if (!playersData || playersData.length === 0) {
-      return [];
-    }
-
-    // Then get all scores for these players in this game
-    const { data: scoresData, error: scoresError } = await supabase
-      .from('game_scores')
-      .select(`
-        player_name,
-        ones, twos, threes, fours, fives, sixes,
-        three_of_a_kind, four_of_a_kind, full_house,
-        small_straight, large_straight, yahtzee, chance,
-        yahtzee_bonus_count, scratched_categories
-      `)
-      .eq('game_id', gameId);
-
-    if (scoresError) throw scoresError;
-
-    // Combine the data
-    const result = playersData.map(player => {
-      const playerScores = scoresData?.find(score => score.player_name === player.player_name);
+    // Combine the data, flattening scores into the shape PlayerList expects
+    return playersData.map(player => {
+      const playerScores = scoresData.find(score => score.player_name === player.player_name);
       return {
         player_name: player.player_name,
         joined_at: player.joined_at,
-        scores: playerScores || {}
+        scores: playerScores
+          ? {
+              ...(playerScores.scores ?? {}),
+              yahtzee_bonus_count: playerScores.yahtzee_bonus_count || 0,
+              scratched_categories: playerScores.scratched_categories ?? []
+            }
+          : {}
       };
     });
-
-    return result;
 
   } catch (error) {
     log('Failed to fetch game players:', error);

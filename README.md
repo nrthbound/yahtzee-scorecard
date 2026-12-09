@@ -1,38 +1,17 @@
-# sv
+# Yahtzee Scorecard
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+SvelteKit app with multiplayer score sync backed by [PocketBase](https://pocketbase.io).
 
-## Creating a project
-
-If you're seeing this, you've probably already done this step. Congrats!
+## Setup
 
 ```sh
-# create a new project in the current directory
-npx sv create
-
-# create a new project in my-app
-npx sv create my-app
-```
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
+cp .env.example .env   # set VITE_POCKETBASE_URL
+npm install
 npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
 ```
 
-## Building
+## PocketBase
 
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+Collections live in `pocketbase/collections.json` (`yahtzee_games`, `yahtzee_game_players`, `yahtzee_game_scores`).
+Import them in the PocketBase dashboard under **Settings → Import collections**. Leave "delete missing" **off**:
+the server is shared with other apps.
