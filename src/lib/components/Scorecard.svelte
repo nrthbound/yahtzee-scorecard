@@ -5,6 +5,7 @@
   import YahtzeeBonus from "$lib/components/YahtzeeBonus.svelte";
   import { calculateGrandTotal } from "$lib/scoring";
   import { gameState } from "$lib/stores/gameStore";
+  import { saveGame, savedUntil } from "$lib/gameSync";
 
   // Props for when we need multiplayer/game state later
   const {
@@ -16,13 +17,35 @@
   }>();
 
   // Get state from store and calculate totals
-  const state = $derived($gameState);
-  const totals = $derived(calculateGrandTotal(state.upper, state.lower));
-  const grandTotal = $derived(totals.grandTotal + (state.yahtzeBonusCount || 0) * 100);
+  const game = $derived($gameState);
+  const totals = $derived(calculateGrandTotal(game.upper, game.lower));
+  const grandTotal = $derived(totals.grandTotal + (game.yahtzeBonusCount || 0) * 100);
 
   // Use player name from store if available, fallback to prop
-  const displayPlayerName = $derived(state.playerName || playerName || "Player 1");
-  const displayGameId = $derived(state.gameId || gameId);
+  const displayPlayerName = $derived(game.playerName || playerName || "Player 1");
+  const displayGameId = $derived(game.gameId || gameId);
+
+  let saving = $state(false);
+  let saveMessage = $state('');
+  let saveError = $state(false);
+
+  const formatDate = (date: Date) =>
+    date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+  async function handleSaveGame() {
+    if (!displayGameId) return;
+    saving = true;
+    saveError = false;
+    try {
+      const until = await saveGame(displayGameId);
+      saveMessage = `Game will be saved for 1 week (until ${formatDate(until)}).`;
+    } catch {
+      saveError = true;
+      saveMessage = "Couldn't save the game. Please try again.";
+    } finally {
+      saving = false;
+    }
+  }
 </script>
 
 <div class="scorecard-container max-w-6xl mx-auto p-6 space-y-8">
@@ -32,6 +55,22 @@
     <h2 class="text-xl text-gray-600">{displayPlayerName}</h2>
     {#if displayGameId}
       <p class="text-sm text-gray-500 mt-1">Game: {displayGameId}</p>
+      <div class="mt-3 flex flex-col items-center gap-1.5">
+        <button
+          onclick={handleSaveGame}
+          disabled={saving}
+          class="cursor-pointer rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-accent-dark shadow-xs hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {saving ? "Saving..." : $savedUntil ? "Extend save" : "Save Game"}
+        </button>
+        {#if saveMessage}
+          <p class="text-xs {saveError ? 'text-red-600' : 'text-ink-muted'}" role="status">{saveMessage}</p>
+        {:else if $savedUntil}
+          <p class="text-xs text-ink-muted">Saved until {formatDate($savedUntil)}</p>
+        {:else}
+          <p class="text-xs text-ink-faint">Unsaved games are removed after 24 hours without play.</p>
+        {/if}
+      </div>
     {/if}
   </div>
 

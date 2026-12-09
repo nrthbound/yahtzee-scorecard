@@ -2,6 +2,7 @@ import { ClientResponseError, type RecordModel, type UnsubscribeFunc } from 'poc
 import { pb } from '$lib/pocketbase';
 import { gameState, setGameInfo } from '$lib/stores/gameStore';
 import type { GameState } from '$lib/stores/gameStore';
+import { writable } from 'svelte/store';
 
 // Score categories, keyed by their stored (snake_case) names.
 // Stored in a single JSON field because PocketBase number/bool fields
@@ -26,6 +27,7 @@ interface GameRecord extends RecordModel {
   code: string;
   created_by: string;
   status: 'active' | 'completed';
+  saved_until: string;
 }
 
 interface GamePlayerRecord extends RecordModel {
@@ -45,6 +47,12 @@ interface GameScoreRecord extends RecordModel {
 const games = () => pb.collection<GameRecord>('yahtzee_games');
 const gamePlayers = () => pb.collection<GamePlayerRecord>('yahtzee_game_players');
 const gameScores = () => pb.collection<GameScoreRecord>('yahtzee_game_scores');
+
+// When the current game is saved until ("Save Game"), or null if it isn't.
+// Unsaved games are deleted by the server after 24h without score changes.
+export const savedUntil = writable<Date | null>(null);
+
+const parseSavedUntil = (value: string | undefined) => (value ? new Date(value.replace(' ', 'T')) : null);
 
 // Global subscription reference. subscriptionGeneration lets an in-flight
 // setup notice it was superseded (or cleaned up) while it was awaiting.
@@ -185,6 +193,7 @@ export async function createGame(createdBy: string, customGameId?: string) {
       status: 'active'
     });
     gameRecordIds.set(game.code, game.id);
+    savedUntil.set(null);
 
     // Add the creator as the first player
     await gamePlayers().create({
@@ -230,6 +239,7 @@ export async function joinGame(gameId: string, playerName: string) {
     }
 
     log('Game found:', game);
+    savedUntil.set(parseSavedUntil(game.saved_until));
 
     // Add player to game unless they're already in it (e.g. rejoining)
     const existingPlayer = await findFirst(() =>
@@ -291,6 +301,17 @@ export async function joinGame(gameId: string, playerName: string) {
     log('Failed to join game:', error);
     throw error;
   }
+}
+
+// Keep the game for a week even if nobody plays it (server sets the date)
+export async function saveGame(gameId: string): Promise<Date> {
+  const result = await pb.send<{ saved_until: string }>(
+    `/api/yahtzee/games/${encodeURIComponent(gameId)}/save`,
+    { method: 'POST' }
+  );
+  const date = parseSavedUntil(result.saved_until)!;
+  savedUntil.set(date);
+  return date;
 }
 
 // Load game state from database
