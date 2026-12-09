@@ -1,6 +1,6 @@
 [
   {
-    "id": "yahtzee_games",
+    "id": "pbc_yhz_games",
     "name": "yahtzee_games",
     "type": "base",
     "listRule": "",
@@ -18,7 +18,7 @@
     "indexes": ["CREATE UNIQUE INDEX idx_yahtzee_games_code ON yahtzee_games (code)"]
   },
   {
-    "id": "yahtzee_game_players",
+    "id": "pbc_yhz_game_players",
     "name": "yahtzee_game_players",
     "type": "base",
     "listRule": "",
@@ -27,7 +27,7 @@
     "updateRule": null,
     "deleteRule": null,
     "fields": [
-      { "name": "game", "type": "relation", "required": true, "collectionId": "yahtzee_games", "cascadeDelete": true, "maxSelect": 1 },
+      { "name": "game", "type": "relation", "required": true, "collectionId": "pbc_yhz_games", "cascadeDelete": true, "maxSelect": 1 },
       { "name": "player_name", "type": "text", "required": true, "max": 100 },
       { "name": "joined_at", "type": "date", "required": true },
       { "name": "created", "type": "autodate", "onCreate": true, "onUpdate": false }
@@ -35,7 +35,7 @@
     "indexes": ["CREATE UNIQUE INDEX idx_yahtzee_game_players_unique ON yahtzee_game_players (game, player_name)"]
   },
   {
-    "id": "yahtzee_game_scores",
+    "id": "pbc_yhz_game_scores",
     "name": "yahtzee_game_scores",
     "type": "base",
     "listRule": "",
@@ -44,7 +44,7 @@
     "updateRule": "@request.body.game:isset = false && @request.body.player_name:isset = false",
     "deleteRule": null,
     "fields": [
-      { "name": "game", "type": "relation", "required": true, "collectionId": "yahtzee_games", "cascadeDelete": true, "maxSelect": 1 },
+      { "name": "game", "type": "relation", "required": true, "collectionId": "pbc_yhz_games", "cascadeDelete": true, "maxSelect": 1 },
       { "name": "player_name", "type": "text", "required": true, "max": 100 },
       { "name": "scores", "type": "json", "maxSize": 10000 },
       { "name": "yahtzee_bonus_count", "type": "number", "min": 0, "onlyInt": true },
